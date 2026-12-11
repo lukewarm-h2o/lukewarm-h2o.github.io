@@ -133,12 +133,13 @@ const crater = new THREE.Vector3(PEAK.x, terrain(PEAK.x, PEAK.z) + 1, PEAK.z);
 eGeo.setAttribute('position', new THREE.BufferAttribute(ePos, 3));
 eGeo.setAttribute('aColor', new THREE.BufferAttribute(eCol, 3));
 eGeo.setAttribute('aSize', new THREE.BufferAttribute(eSize, 1));
+// sparks keep the brightest value instead of adding up: summed orange clips in red first and turns lime where dots overlap
 const sparkMat = new THREE.ShaderMaterial({
-  uniforms: { uH: { value: 360 }, uOpacity: { value: 1 } }, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, fog: false,
+  uniforms: { uH: { value: 360 }, uOpacity: { value: 1 } }, transparent: true, depthWrite: false, blending: THREE.CustomBlending, blendEquation: THREE.MaxEquation, fog: false,
   vertexShader: 'attribute float aSize; attribute vec3 aColor; varying vec3 vC; uniform float uH; void main(){ vC = aColor; vec4 mv = modelViewMatrix*vec4(position,1.0); gl_Position = projectionMatrix*mv; gl_PointSize = min(aSize*uH*projectionMatrix[1][1]/max(0.1,-mv.z), uH*0.055); }',
-  fragmentShader: 'varying vec3 vC; uniform float uOpacity; void main(){ float d = length(gl_PointCoord-0.5)*2.0; gl_FragColor = vec4(vC*smoothstep(1.0,0.2,d)*uOpacity, 1.0); }',
+  fragmentShader: 'varying vec3 vC; uniform float uOpacity; void main(){ float d = length(gl_PointCoord-0.5)*2.0; gl_FragColor = vec4(vC*smoothstep(1.0,0.4,d)*uOpacity, 1.0); }',
 });
-const sparks = new THREE.Points(eGeo, sparkMat); sparks.frustumCulled = false; scene.add(sparks);
+const sparks = new THREE.Points(eGeo, sparkMat); sparks.frustumCulled = false; sparks.renderOrder = 1; scene.add(sparks);   // after the additive crater glow
 const craterGlow = new THREE.Sprite(new THREE.SpriteMaterial({ map: glowTex('rgba(255,220,150,1)', 'rgba(255,80,20,0.6)'), blending: THREE.AdditiveBlending, fog: false, depthWrite: false, transparent: true }));
 craterGlow.position.copy(crater).add(new THREE.Vector3(0, 6, 0)); scene.add(craterGlow);
 const SCIARA = -1.75;                 // direction (in the x/z plane) of the flank the lava runs down
@@ -377,6 +378,7 @@ function applySky(t) {
   islandMat.color.copy(skyU.hor.value).multiplyScalar(0.45);
   const night = 1 - sstep(0.08, 0.3, t);
   stars.material.opacity = night;
+  constellations.children[0].material.opacity = night; constellations.children[1].material.opacity = 0.4 * night * night;
   lava.intensity = (2.2 * night + 0.1) * (0.5 + 5 * heat);
   sparkMat.uniforms.uOpacity.value = 0.6 + 0.4 * night; craterGlow.material.opacity = 0.35 + 0.65 * night;
   smokeCol.setHex(0x5a2a18).lerp(cA.setHex(0x7d7873), sstep(0.15, 0.45, t));
@@ -417,6 +419,43 @@ function pose(t) {
   camera.lookAt(craterLook); qA.copy(camera.quaternion);
   camera.lookAt(ahead); qB.copy(camera.quaternion);
   qPath.slerpQuaternions(qA, qB, sstep(0.015, 0.17, P));
+}
+
+// ---------- constellations, hung in the night sky above the crater as seen from the top of the path ----------
+// each star is [right ascension in hours, declination in degrees]; lines join star indices
+const CONSTELLATIONS = [
+  { at: [-23, 10], s: 0.6, stars: [[5.919, 7.41], [5.418, 6.35], [5.679, -1.94], [5.604, -1.2], [5.533, -0.3], [5.796, -9.67], [5.242, -8.2], [5.585, 9.93]],
+    lines: [[7, 0], [7, 1], [0, 1], [0, 2], [1, 4], [2, 3], [3, 4], [2, 5], [4, 6]] },                                    // Orion
+  { at: [21, 14], s: 0.62, stars: [[11.062, 61.75], [11.031, 56.38], [11.897, 53.69], [12.257, 57.03], [12.9, 55.96], [13.399, 54.93], [13.792, 49.31]],
+    lines: [[0, 1], [1, 2], [2, 3], [3, 0], [3, 4], [4, 5], [5, 6]] },                                                    // the Big Dipper
+  { at: [42, 9], s: 0.62, stars: [[0.153, 59.15], [0.675, 56.54], [0.945, 60.72], [1.43, 60.24], [1.906, 63.67]],
+    lines: [[0, 1], [1, 2], [2, 3], [3, 4]] },                                                                            // Cassiopeia
+  { at: [-43, 10], s: 0.62, stars: [[20.69, 45.28], [20.37, 40.26], [19.512, 27.96], [20.77, 33.97], [19.75, 45.13]],
+    lines: [[0, 1], [1, 2], [4, 1], [1, 3]] },                                                                            // Cygnus, the Northern Cross
+];
+const constellations = new THREE.Group(); constellations.renderOrder = -1; scene.add(constellations);
+{
+  pose(0); const UP0 = new THREE.Vector3(0, 1, 0);
+  const f = craterLook.clone().sub(camPos), el0 = Math.atan2(f.y, Math.hypot(f.x, f.z));
+  f.y = 0; f.normalize(); const r = new THREE.Vector3().crossVectors(f, UP0).normalize(), D = Math.PI / 180;
+  const dir = (x, y) => { const el = el0 + y * D; return f.clone().multiplyScalar(Math.cos(x * D)).addScaledVector(r, Math.sin(x * D)).multiplyScalar(Math.cos(el)).addScaledVector(UP0, Math.sin(el)).multiplyScalar(1050); };
+  const pts = [], seg = [];
+  CONSTELLATIONS.forEach(({ at, s, stars: st, lines }) => {
+    const ra0 = st.reduce((a, [h]) => a + h, 0) / st.length, de0 = st.reduce((a, [, d]) => a + d, 0) / st.length;
+    const xy = st.map(([h, d]) => [at[0] - (h - ra0) * 15 * Math.cos(d * D) * s, at[1] + (d - de0) * s]);    // east to the left, as on the sky
+    xy.forEach(([x, y]) => pts.push(...dir(x, y).toArray()));
+    lines.forEach(([a, b]) => {                                                                                         // stop each line just short of its stars
+      const [ax, ay] = xy[a], [bx, by] = xy[b], len = Math.hypot(bx - ax, by - ay), g = Math.min(0.9, len * 0.3) / len;
+      seg.push(...dir(ax + (bx - ax) * g, ay + (by - ay) * g).toArray(), ...dir(bx - (bx - ax) * g, by - (by - ay) * g).toArray());
+    });
+  });
+  const pg = new THREE.BufferGeometry(); pg.setAttribute('position', new THREE.Float32BufferAttribute(pts, 3));
+  const lg = new THREE.BufferGeometry(); lg.setAttribute('position', new THREE.Float32BufferAttribute(seg, 3));
+  constellations.add(
+    new THREE.Points(pg, new THREE.PointsMaterial({ color: 0xfff6e8, size: 2.6, sizeAttenuation: false, transparent: true, fog: false, depthWrite: false })),
+    new THREE.LineSegments(lg, new THREE.LineBasicMaterial({ color: 0xbcd0ff, transparent: true, opacity: 0.4, fog: false, depthWrite: false })),
+  );
+  constellations.children.forEach((o) => { o.renderOrder = -1; o.frustumCulled = false; });
 }
 
 // ---------- scroll, drag to look ----------
@@ -621,7 +660,7 @@ function frame() {
   cur = reduce ? target : cur + (target - cur) * (1 - Math.exp(-dt * 5));
   placeCamera(dt);
   applySky(P);
-  dome.position.copy(camera.position); stars.position.copy(camera.position);
+  dome.position.copy(camera.position); stars.position.copy(camera.position); constellations.position.copy(camera.position);
   // eruption
   if (time >= nextErupt) { eruptStart = time; nextErupt = time + 20 + Math.random() * 12; }
   const et = time - eruptStart;
@@ -656,7 +695,7 @@ function frame() {
       }
     }
     const k = eLife[i] / eMax[i];                                         // white-hot, then orange, then dull red
-    eCol[j] = Math.min(1, 0.22 + k * 1.5); eCol[j + 1] = 0.75 * k * k + 0.05; eCol[j + 2] = 0.35 * k * k * k;
+    eCol[j] = Math.min(1, 0.22 + k * 1.5); eCol[j + 1] = 0.05 + 0.89 * Math.pow(k, 1.5); eCol[j + 2] = 0.8 * k * k * k;
     eSize[i] = eBase[i] * (0.55 + 0.45 * k);
   }
   eGeo.attributes.position.needsUpdate = true; eGeo.attributes.aColor.needsUpdate = true; eGeo.attributes.aSize.needsUpdate = true;
