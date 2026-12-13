@@ -182,11 +182,12 @@ const crater = new THREE.Vector3(PEAK.x, terrain(PEAK.x, PEAK.z) + 1, PEAK.z);
 eGeo.setAttribute('position', new THREE.BufferAttribute(ePos, 3));
 eGeo.setAttribute('aColor', new THREE.BufferAttribute(eCol, 3));
 eGeo.setAttribute('aSize', new THREE.BufferAttribute(eSize, 1));
-// sparks keep the brightest value instead of adding up: summed orange clips in red first and turns lime where dots overlap
+// sparks are painted over what's behind (premultiplied), never added or max-blended: summed orange clips to lime, and some GPUs
+// get the MAX blend equation wrong and subtract instead, which turned dull lava dots teal against the crater glow
 const sparkMat = new THREE.ShaderMaterial({
-  uniforms: { uH: { value: 360 }, uOpacity: { value: 1 } }, transparent: true, depthWrite: false, blending: THREE.CustomBlending, blendEquation: THREE.MaxEquation, fog: false,
+  uniforms: { uH: { value: 360 }, uOpacity: { value: 1 } }, transparent: true, depthWrite: false, blending: THREE.CustomBlending, blendEquation: THREE.AddEquation, blendSrc: THREE.OneFactor, blendDst: THREE.OneMinusSrcAlphaFactor, fog: false,
   vertexShader: 'attribute float aSize; attribute vec3 aColor; varying vec3 vC; uniform float uH; void main(){ vC = aColor; vec4 mv = modelViewMatrix*vec4(position,1.0); gl_Position = projectionMatrix*mv; gl_PointSize = min(aSize*uH*projectionMatrix[1][1]/max(0.1,-mv.z), uH*0.055); }',
-  fragmentShader: 'varying vec3 vC; uniform float uOpacity; void main(){ float d = length(gl_PointCoord-0.5)*2.0; gl_FragColor = vec4(vC*smoothstep(1.0,0.4,d)*uOpacity, 1.0); }',
+  fragmentShader: 'varying vec3 vC; uniform float uOpacity; void main(){ float d = length(gl_PointCoord-0.5)*2.0; if (d > 1.0) discard; float a = (1.0 - smoothstep(0.4, 1.0, d)) * uOpacity; gl_FragColor = vec4(clamp(vC, 0.0, 1.0) * a, a); }',
 });
 const sparks = new THREE.Points(eGeo, sparkMat); sparks.frustumCulled = false; sparks.renderOrder = 1; scene.add(sparks);   // after the additive crater glow
 const craterGlow = new THREE.Sprite(new THREE.SpriteMaterial({ map: glowTex('rgba(255,220,150,1)', 'rgba(255,80,20,0.6)'), blending: THREE.AdditiveBlending, fog: false, depthWrite: false, transparent: true }));
