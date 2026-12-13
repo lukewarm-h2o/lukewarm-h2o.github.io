@@ -1,5 +1,8 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
+import { LineSegments2 } from 'three/examples/jsm/lines/LineSegments2.js';
+import { LineSegmentsGeometry } from 'three/examples/jsm/lines/LineSegmentsGeometry.js';
+import { LineMaterial } from 'three/examples/jsm/lines/LineMaterial.js';
 
 // ---------- helpers ----------
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
@@ -378,7 +381,8 @@ function applySky(t) {
   islandMat.color.copy(skyU.hor.value).multiplyScalar(0.45);
   const night = 1 - sstep(0.08, 0.3, t);
   stars.material.opacity = night;
-  constellations.children[0].material.opacity = night; constellations.children[1].material.opacity = 0.4 * night * night;
+  skyStars.material.opacity = night; skyLineMat.opacity = 0.6 * night * night; moonU.uOpacity.value = 0.35 + 0.65 * night;
+  skyLabels.forEach((l) => { l.material.opacity = 0.8 * night * night; }); l2Mark.material.opacity = 0.85 * night * night;
   lava.intensity = (2.2 * night + 0.1) * (0.5 + 5 * heat);
   sparkMat.uniforms.uOpacity.value = 0.6 + 0.4 * night; craterGlow.material.opacity = 0.35 + 0.65 * night;
   smokeCol.setHex(0x5a2a18).lerp(cA.setHex(0x7d7873), sstep(0.15, 0.45, t));
@@ -421,42 +425,147 @@ function pose(t) {
   qPath.slerpQuaternions(qA, qB, sstep(0.015, 0.17, P));
 }
 
-// ---------- constellations, hung in the night sky above the crater as seen from the top of the path ----------
-// each star is [right ascension in hours, declination in degrees]; lines join star indices
+// ---------- the real sky: constellations, the moon and Sun-Earth L2, for the visitor's place and the current time ----------
+// each star is [right ascension in hours, declination in degrees] (J2000); lines join star indices
 const CONSTELLATIONS = [
-  { at: [-23, 10], s: 0.6, stars: [[5.919, 7.41], [5.418, 6.35], [5.679, -1.94], [5.604, -1.2], [5.533, -0.3], [5.796, -9.67], [5.242, -8.2], [5.585, 9.93]],
-    lines: [[7, 0], [7, 1], [0, 1], [0, 2], [1, 4], [2, 3], [3, 4], [2, 5], [4, 6]] },                                    // Orion
-  { at: [21, 14], s: 0.62, stars: [[11.062, 61.75], [11.031, 56.38], [11.897, 53.69], [12.257, 57.03], [12.9, 55.96], [13.399, 54.93], [13.792, 49.31]],
-    lines: [[0, 1], [1, 2], [2, 3], [3, 0], [3, 4], [4, 5], [5, 6]] },                                                    // the Big Dipper
-  { at: [42, 9], s: 0.62, stars: [[0.153, 59.15], [0.675, 56.54], [0.945, 60.72], [1.43, 60.24], [1.906, 63.67]],
-    lines: [[0, 1], [1, 2], [2, 3], [3, 4]] },                                                                            // Cassiopeia
-  { at: [-43, 10], s: 0.62, stars: [[20.69, 45.28], [20.37, 40.26], [19.512, 27.96], [20.77, 33.97], [19.75, 45.13]],
-    lines: [[0, 1], [1, 2], [4, 1], [1, 3]] },                                                                            // Cygnus, the Northern Cross
+  ['Orion', [[5.919, 7.41], [5.418, 6.35], [5.679, -1.94], [5.604, -1.2], [5.533, -0.3], [5.796, -9.67], [5.242, -8.2], [5.585, 9.93]],
+    [[7, 0], [7, 1], [0, 1], [0, 2], [1, 4], [2, 3], [3, 4], [2, 5], [4, 6]]],
+  ['Big Dipper', [[11.062, 61.75], [11.031, 56.38], [11.897, 53.69], [12.257, 57.03], [12.9, 55.96], [13.399, 54.93], [13.792, 49.31]],
+    [[0, 1], [1, 2], [2, 3], [3, 0], [3, 4], [4, 5], [5, 6]]],
+  ['Little Dipper', [[2.53, 89.26], [17.537, 86.59], [16.766, 82.04], [15.734, 77.79], [16.292, 75.76], [14.845, 74.16], [15.345, 71.83]],
+    [[0, 1], [1, 2], [2, 3], [3, 5], [5, 6], [6, 4], [4, 3]]],
+  ['Cassiopeia', [[0.153, 59.15], [0.675, 56.54], [0.945, 60.72], [1.43, 60.24], [1.906, 63.67]], [[0, 1], [1, 2], [2, 3], [3, 4]]],
+  ['Cepheus', [[21.31, 62.59], [21.478, 70.56], [23.656, 77.63], [22.828, 66.2], [22.181, 58.2]], [[0, 1], [1, 2], [2, 3], [3, 4], [4, 0], [1, 3]]],
+  ['Taurus', [[4.599, 16.51], [5.438, 28.61], [5.627, 21.14], [4.478, 15.87], [4.33, 15.63], [4.382, 17.54], [4.477, 19.18], [3.791, 24.11]],
+    [[4, 5], [5, 6], [6, 1], [4, 3], [3, 0], [0, 2]]],
+  ['Gemini', [[7.577, 31.89], [7.755, 28.03], [6.629, 16.4], [6.732, 25.13], [6.383, 22.51], [7.335, 21.98]], [[0, 1], [0, 3], [3, 4], [1, 5], [5, 2]]],
+  ['Canis Major', [[6.752, -16.72], [6.378, -17.96], [6.977, -28.97], [7.14, -26.39], [7.401, -29.3]], [[1, 0], [0, 3], [3, 2], [3, 4]]],
+  ['Canis Minor', [[7.655, 5.22], [7.453, 8.29]], [[0, 1]]],
+  ['Auriga', [[5.278, 46], [5.992, 44.95], [5.995, 37.21], [5.438, 28.61], [4.95, 33.17]], [[0, 1], [1, 2], [2, 3], [3, 4], [4, 0]]],
+  ['Perseus', [[3.405, 49.86], [3.136, 40.96], [3.715, 47.79], [3.08, 53.51], [3.964, 40.01], [3.902, 31.88]], [[3, 0], [0, 2], [2, 4], [4, 5], [0, 1]]],
+  ['Leo', [[10.14, 11.97], [10.122, 16.76], [10.333, 19.84], [10.278, 23.42], [9.879, 26.01], [9.764, 23.77], [11.235, 20.52], [11.237, 15.43], [11.818, 14.57]],
+    [[0, 1], [1, 2], [2, 3], [3, 4], [4, 5], [2, 6], [6, 8], [8, 7], [7, 0], [6, 7]]],
+  ['Boötes', [[14.261, 19.18], [14.75, 27.07], [15.258, 33.31], [15.032, 40.39], [14.535, 38.31], [14.53, 30.37]], [[0, 1], [1, 2], [2, 3], [3, 4], [4, 5], [5, 0]]],
+  ['Virgo', [[13.42, -11.16], [12.694, -1.45], [13.036, 10.96], [12.927, 3.4], [11.845, 1.76]], [[0, 1], [1, 3], [3, 2], [1, 4]]],
+  ['Corona Borealis', [[15.549, 31.36], [15.464, 29.11], [15.578, 26.71], [15.712, 26.3], [15.826, 26.07], [15.96, 26.88]], [[0, 1], [1, 2], [2, 3], [3, 4], [4, 5]]],
+  ['Hercules', [[17.251, 36.81], [16.715, 38.92], [16.688, 31.6], [17.005, 30.93], [16.504, 21.49]], [[0, 1], [1, 2], [2, 3], [3, 0], [2, 4]]],
+  ['Lyra', [[18.616, 38.78], [18.739, 39.67], [18.746, 37.61], [18.835, 33.36], [18.982, 32.69], [18.908, 36.9]], [[0, 1], [0, 2], [2, 3], [3, 4], [4, 5], [5, 2]]],
+  ['Cygnus', [[20.69, 45.28], [20.37, 40.26], [19.512, 27.96], [20.77, 33.97], [19.75, 45.13]], [[0, 1], [1, 2], [4, 1], [1, 3]]],
+  ['Aquila', [[19.846, 8.87], [19.771, 10.61], [19.922, 6.41], [19.425, 3.11], [19.09, 13.86], [20.188, -0.82], [19.104, -4.88]],
+    [[4, 1], [1, 0], [0, 2], [2, 5], [0, 3], [3, 6]]],
+  ['Scorpius', [[16.091, -19.81], [16.006, -22.62], [15.981, -26.11], [16.353, -25.59], [16.49, -26.43], [16.598, -28.22], [16.836, -34.29], [16.864, -38.05],
+    [16.91, -42.36], [17.203, -43.24], [17.622, -43], [17.793, -40.13], [17.708, -39.03], [17.56, -37.1], [17.512, -37.3]],
+    [[0, 1], [2, 1], [1, 3], [3, 4], [4, 5], [5, 6], [6, 7], [7, 8], [8, 9], [9, 10], [10, 11], [11, 12], [12, 13], [13, 14]]],
+  ['Sagittarius', [[18.097, -30.42], [18.35, -29.83], [18.403, -34.38], [18.466, -25.42], [18.761, -26.99], [18.921, -26.3], [19.116, -27.67], [19.044, -29.88]],
+    [[0, 1], [1, 2], [2, 0], [1, 3], [3, 4], [4, 1], [4, 5], [5, 6], [6, 7], [7, 4], [7, 2]]],
+  ['Pegasus', [[23.079, 15.21], [23.063, 28.08], [0.22, 15.18], [0.14, 29.09], [22.691, 10.83], [21.736, 9.88]], [[0, 1], [1, 3], [3, 2], [2, 0], [0, 4], [4, 5]]],
+  ['Andromeda', [[0.14, 29.09], [0.656, 30.86], [1.162, 35.62], [2.065, 42.33]], [[0, 1], [1, 2], [2, 3]]],
+  ['Crux', [[12.443, -63.1], [12.795, -59.69], [12.519, -57.11], [12.252, -58.75]], [[0, 2], [1, 3]]],
+  ['Centaurus', [[14.661, -60.83], [14.064, -60.37]], [[0, 1]]],
 ];
-const constellations = new THREE.Group(); constellations.renderOrder = -1; scene.add(constellations);
-{
-  pose(0); const UP0 = new THREE.Vector3(0, 1, 0);
-  const f = craterLook.clone().sub(camPos), el0 = Math.atan2(f.y, Math.hypot(f.x, f.z));
-  f.y = 0; f.normalize(); const r = new THREE.Vector3().crossVectors(f, UP0).normalize(), D = Math.PI / 180;
-  const dir = (x, y) => { const el = el0 + y * D; return f.clone().multiplyScalar(Math.cos(x * D)).addScaledVector(r, Math.sin(x * D)).multiplyScalar(Math.cos(el)).addScaledVector(UP0, Math.sin(el)).multiplyScalar(1050); };
-  const pts = [], seg = [];
-  CONSTELLATIONS.forEach(({ at, s, stars: st, lines }) => {
-    const ra0 = st.reduce((a, [h]) => a + h, 0) / st.length, de0 = st.reduce((a, [, d]) => a + d, 0) / st.length;
-    const xy = st.map(([h, d]) => [at[0] - (h - ra0) * 15 * Math.cos(d * D) * s, at[1] + (d - de0) * s]);    // east to the left, as on the sky
-    xy.forEach(([x, y]) => pts.push(...dir(x, y).toArray()));
-    lines.forEach(([a, b]) => {                                                                                         // stop each line just short of its stars
-      const [ax, ay] = xy[a], [bx, by] = xy[b], len = Math.hypot(bx - ax, by - ay), g = Math.min(0.9, len * 0.3) / len;
-      seg.push(...dir(ax + (bx - ax) * g, ay + (by - ay) * g).toArray(), ...dir(bx - (bx - ax) * g, by - (by - ay) * g).toArray());
-    });
-  });
-  const pg = new THREE.BufferGeometry(); pg.setAttribute('position', new THREE.Float32BufferAttribute(pts, 3));
-  const lg = new THREE.BufferGeometry(); lg.setAttribute('position', new THREE.Float32BufferAttribute(seg, 3));
-  constellations.add(
-    new THREE.Points(pg, new THREE.PointsMaterial({ color: 0xfff6e8, size: 2.6, sizeAttenuation: false, transparent: true, fog: false, depthWrite: false })),
-    new THREE.LineSegments(lg, new THREE.LineBasicMaterial({ color: 0xbcd0ff, transparent: true, opacity: 0.4, fog: false, depthWrite: false })),
-  );
-  constellations.children.forEach((o) => { o.renderOrder = -1; o.frustumCulled = false; });
+const LONE_STARS = [[6.399, -52.7], [1.629, -57.24], [22.961, -29.62]];   // Canopus, Achernar, Fomalhaut
+
+const RAD = Math.PI / 180, OBL = 23.4397 * RAD;
+// scene compass: the walk runs down from the crater towards the village, north-east as on Stromboli, so -z is NE and +x is SE
+const NORTH = new THREE.Vector3(-1, 0, -1).normalize(), EAST = new THREE.Vector3(1, 0, -1).normalize();
+const here = { lat: 38.79, lon: 15.21 };                          // the sky over Stromboli until the visitor's location arrives
+function skyDir(ra, dec, lst, out) {                               // equatorial (radians) to a unit vector in the scene
+  const H = lst - ra, sd = Math.sin(dec), cd = Math.cos(dec), sl = Math.sin(here.lat * RAD), cl = Math.cos(here.lat * RAD);
+  return out.copy(NORTH).multiplyScalar(sd * cl - cd * Math.cos(H) * sl).addScaledVector(EAST, -cd * Math.sin(H)).setY(sd * sl + cd * Math.cos(H) * cl);
 }
+const eclToEq = (l, b) => [Math.atan2(Math.sin(l) * Math.cos(OBL) - Math.tan(b) * Math.sin(OBL), Math.cos(l)), Math.asin(Math.sin(b) * Math.cos(OBL) + Math.cos(b) * Math.sin(OBL) * Math.sin(l))];
+function sunRaDec(d) {                                             // low-precision solar and lunar positions, good to a fraction of a degree
+  const M = RAD * (357.5291 + 0.98560028 * d), C = RAD * (1.9148 * Math.sin(M) + 0.02 * Math.sin(2 * M) + 0.0003 * Math.sin(3 * M));
+  return eclToEq(M + C + RAD * 102.9372 + Math.PI, 0);
+}
+function moonRaDec(d) {
+  const L = RAD * (218.316 + 13.176396 * d), M = RAD * (134.963 + 13.064993 * d), F = RAD * (93.272 + 13.22935 * d);
+  return eclToEq(L + RAD * 6.289 * Math.sin(M), RAD * 5.128 * Math.sin(F));
+}
+
+const realSky = new THREE.Group(), UP_SKY = new THREE.Vector3(0, 1, 0); scene.add(realSky);
+const SKY_R = 1050, MAX_STARS = 200;
+function textSprite(text, height, color) {                         // a small label, drawn once to a canvas
+  const cv = document.createElement('canvas'), g = cv.getContext('2d'), font = '500 44px "JetBrains Mono", ui-monospace, monospace';
+  g.font = font; const w = Math.ceil(g.measureText(text).width + text.length * 8) + 16; cv.width = w; cv.height = 64;
+  g.font = font; g.letterSpacing = '8px'; g.fillStyle = color; g.textBaseline = 'middle'; g.fillText(text, 8, 34);
+  const tex = new THREE.CanvasTexture(cv); tex.colorSpace = THREE.SRGBColorSpace;
+  const sp = new THREE.Sprite(new THREE.SpriteMaterial({ map: tex, transparent: true, depthWrite: false, fog: false }));
+  sp.scale.set(height * w / 64, height, 1); sp.renderOrder = -1; return sp;
+}
+const skyStars = new THREE.Points(new THREE.BufferGeometry(), new THREE.PointsMaterial({ color: 0xfff6e8, size: 2.8, sizeAttenuation: false, transparent: true, fog: false, depthWrite: false }));
+skyStars.geometry.setAttribute('position', new THREE.BufferAttribute(new Float32Array(MAX_STARS * 3), 3));
+const skyLineMat = new LineMaterial({ color: 0xc4d6ff, linewidth: 1.6, transparent: true, opacity: 0.6, depthWrite: false });
+skyLineMat.fog = false;
+let skyLines = new LineSegments2(new LineSegmentsGeometry(), skyLineMat);
+const skyLabels = CONSTELLATIONS.map(([name]) => { const sp = textSprite(name.toUpperCase(), 19, '#c2d1f2'); realSky.add(sp); return sp; });
+const l2Mark = textSprite('◇ L2 · JWST · ROMAN', 19, '#ffd9a8'); l2Mark.center.set(0.06, 0.5); realSky.add(l2Mark);
+[skyStars, skyLines].forEach((o) => { o.renderOrder = -1; o.frustumCulled = false; realSky.add(o); });
+
+// the moon: a lit sphere drawn on a camera-facing quad, with its phase from the real sun direction and a few maria
+const moonU = { uSun: { value: new THREE.Vector3() }, uOpacity: { value: 1 } };
+const moon = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), new THREE.ShaderMaterial({
+  uniforms: moonU, transparent: true, depthWrite: false, fog: false,
+  vertexShader: 'varying vec2 vP; void main(){ vP = uv * 2.0 - 1.0; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }',
+  fragmentShader: `varying vec2 vP; uniform vec3 uSun; uniform float uOpacity;
+    float mare(vec2 c, float r){ return 1.0 - smoothstep(r * 0.55, r, length(vP * 1.6 - c)); }
+    void main(){
+      float r2 = dot(vP * 1.6, vP * 1.6);
+      if (r2 > 1.0) { float lit = 0.5 + 0.5 * dot(normalize(vec3(vP, 0.0)), uSun); float h = exp(-(sqrt(r2) - 1.0) * 7.0) * 0.18 * lit; gl_FragColor = vec4(vec3(1.0, 0.95, 0.85), h * uOpacity); return; }
+      vec3 n = vec3(vP * 1.6, sqrt(1.0 - r2));
+      float lit = smoothstep(-0.04, 0.08, dot(n, uSun));
+      float m = max(max(max(mare(vec2(-0.25, 0.35), 0.3), mare(vec2(0.18, 0.36), 0.18)), max(mare(vec2(0.32, 0.12), 0.22), mare(vec2(0.66, 0.3), 0.11))),
+                    max(max(mare(vec2(-0.55, 0.02), 0.36), mare(vec2(-0.15, -0.36), 0.18)), mare(vec2(0.5, -0.12), 0.15)));
+      vec3 day = vec3(1.0, 0.97, 0.9) * (1.0 - 0.28 * m) * (0.82 + 0.18 * n.z);
+      gl_FragColor = vec4(mix(vec3(0.07, 0.08, 0.11), day, lit), uOpacity);
+    }`,
+}));
+moon.scale.setScalar(SKY_R * 1.7 * RAD * 1.6);                    // about three times its true 0.52 deg, so it reads on a small screen
+moon.renderOrder = -1; moon.frustumCulled = false; realSky.add(moon);
+const sunWorld = new THREE.Vector3(), qInv = new THREE.Quaternion();
+
+let skyAt = -1e9;
+function placeSky(ms = Date.now()) {                                              // recomputed on load, when the location arrives, and every minute
+  skyAt = time;
+  const d = ms / 86400000 - 10957.5, lst = RAD * (280.16 + 360.9856235 * d + here.lon);
+  const a = new THREE.Vector3(), b = new THREE.Vector3(), c = new THREE.Vector3(), pos = skyStars.geometry.attributes.position.array, seg = [];
+  let n = 0;
+  const put = (v) => { if (v.y > -0.01 && n < MAX_STARS) { c.copy(v).multiplyScalar(SKY_R).toArray(pos, n * 3); n++; } };
+  CONSTELLATIONS.forEach(([, st, lines], k) => {
+    const dirs = st.map(([h, dec]) => skyDir(h * 15 * RAD, dec * RAD, lst, new THREE.Vector3()));
+    dirs.forEach(put);
+    lines.forEach(([i, j]) => {
+      const p = dirs[i], q = dirs[j]; if (p.y < 0.01 || q.y < 0.01) return;
+      const len = p.angleTo(q), g = Math.min(0.9 * RAD, len * 0.3) / len;                                 // stop just short of each star
+      a.lerpVectors(p, q, g).normalize().multiplyScalar(SKY_R); b.lerpVectors(p, q, 1 - g).normalize().multiplyScalar(SKY_R);
+      seg.push(a.x, a.y, a.z, b.x, b.y, b.z);
+    });
+    c.set(0, 0, 0); dirs.forEach((v) => c.add(v)); c.normalize();
+    const lab = skyLabels[k]; lab.visible = c.y > 0.04; lab.position.copy(c).multiplyScalar(SKY_R).addScaledVector(UP_SKY, -22);
+  });
+  LONE_STARS.forEach(([h, dec]) => put(skyDir(h * 15 * RAD, dec * RAD, lst, a)));
+  skyStars.geometry.setDrawRange(0, n); skyStars.geometry.attributes.position.needsUpdate = true;
+  const geo = new LineSegmentsGeometry(); if (seg.length) geo.setPositions(seg);
+  skyLines.geometry.dispose(); skyLines.geometry = geo; skyLines.visible = seg.length > 0;
+  const [sra, sdec] = sunRaDec(d), [mra, mdec] = moonRaDec(d);
+  skyDir(sra, sdec, lst, sunWorld);
+  skyDir(mra, mdec, lst, a); moon.visible = a.y > -0.01; moon.position.copy(a).multiplyScalar(SKY_R * 0.98);
+  b.copy(sunWorld).negate(); l2Mark.visible = b.y > 0.02; l2Mark.position.copy(b).multiplyScalar(SKY_R);   // L2 sits straight away from the sun
+}
+function orientMoon() {                                            // keep the moon facing the camera, lit from the real sun
+  if (!moon.visible) return;
+  moon.lookAt(camera.position); moonU.uSun.value.copy(sunWorld).applyQuaternion(qInv.copy(moon.quaternion).invert());
+}
+// where the visitor is, roughly, from their IP address; kept for the session, and the sky stays over Stromboli if it fails
+try { const s = JSON.parse(sessionStorage.getItem('garden-sky-here')); if (s && isFinite(s.lat) && isFinite(s.lon)) Object.assign(here, s); else throw 0; }
+catch (_) {
+  fetch('https://get.geojs.io/v1/ip/geo.json').then((r) => r.json()).then((g) => {
+    const lat = parseFloat(g.latitude), lon = parseFloat(g.longitude); if (!isFinite(lat) || !isFinite(lon)) return;
+    here.lat = lat; here.lon = lon; try { sessionStorage.setItem('garden-sky-here', JSON.stringify(here)); } catch (_) {}
+    placeSky();
+  }).catch(() => {});
+}
+window.__sky = { here, place: (lat, lon, ms) => { here.lat = lat; here.lon = lon; placeSky(ms); } };   // for checking other places and times
 
 // ---------- scroll, drag to look ----------
 const reduce = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
@@ -466,7 +575,7 @@ const readScroll = () => { const max = document.documentElement.scrollHeight - w
 window.addEventListener('scroll', () => { readScroll(); if (detour.on && Math.abs(window.scrollY - detour.scrollY) > 60) endDetour(); }, { passive: true });
 function resize() {
   const w = window.innerWidth, h = window.innerHeight;
-  renderer.setSize(w, h, false); sparkMat.uniforms.uH.value = renderer.domElement.height / 2; camera.aspect = w / h; camera.fov = w < h ? 72 : 58; camera.updateProjectionMatrix();
+  renderer.setSize(w, h, false); sparkMat.uniforms.uH.value = renderer.domElement.height / 2; skyLineMat.resolution.set(w, h); camera.aspect = w / h; camera.fov = w < h ? 72 : 58; camera.updateProjectionMatrix();
   layout(); readScroll();
 }
 window.addEventListener('resize', resize); window.addEventListener('load', resize);
@@ -660,7 +769,7 @@ function frame() {
   cur = reduce ? target : cur + (target - cur) * (1 - Math.exp(-dt * 5));
   placeCamera(dt);
   applySky(P);
-  dome.position.copy(camera.position); stars.position.copy(camera.position); constellations.position.copy(camera.position);
+  dome.position.copy(camera.position); stars.position.copy(camera.position); realSky.position.copy(camera.position); if (time - skyAt > 60) placeSky(); orientMoon();
   // eruption
   if (time >= nextErupt) { eruptStart = time; nextErupt = time + 20 + Math.random() * 12; }
   const et = time - eruptStart;
