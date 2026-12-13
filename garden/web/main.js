@@ -581,25 +581,29 @@ function resize() {
 window.addEventListener('resize', resize); window.addEventListener('load', resize);
 if (window.ResizeObserver) new ResizeObserver(() => { layout(); readScroll(); }).observe(document.querySelector('main'));
 
-// drag sideways (or use the arrow keys) to look around; the view drifts back to the path afterwards
+// drag sideways (or use the arrow keys) to look around; the view drifts back to the path afterwards.
+// At the top of the walk the view turns all the way round and stays where it is left, with a little more room to look up at the sky.
 const lookAt = { yaw: 0, pitch: 0, yawT: 0, pitchT: 0, drag: null, hold: 0 };
-const YAW_MAX = 1.15, PITCH_MAX = 0.32;
+const YAW_MAX = 1.15, PITCH_MAX = 0.32, TOP_PITCH_MAX = 0.75, TOP = 0.012;
+const atTop = () => cur < TOP && target < TOP && !detour.on;
+const yawLimit = (y) => (atTop() ? y : clamp(y, -YAW_MAX, YAW_MAX));
+const pitchLimit = (p) => { const m = atTop() ? TOP_PITCH_MAX : PITCH_MAX; return clamp(p, -PITCH_MAX, m); };
 canvas.addEventListener('pointerdown', (e) => {
   if (e.button) return;
-  lookAt.drag = { x: e.clientX, y: e.clientY, yaw: lookAt.yawT, pitch: lookAt.pitchT };
+  lookAt.drag = { x: e.clientX, y: e.clientY, yaw: yawLimit(lookAt.yawT), pitch: pitchLimit(lookAt.pitchT) };
   try { canvas.setPointerCapture(e.pointerId); } catch (_) {}
   document.documentElement.classList.add('is-looking');
 });
 canvas.addEventListener('pointermove', (e) => {
   const d = lookAt.drag; if (!d) return;
-  lookAt.yawT = clamp(d.yaw + (e.clientX - d.x) / window.innerWidth * 2.4, -YAW_MAX, YAW_MAX);
-  lookAt.pitchT = clamp(d.pitch + (e.clientY - d.y) / window.innerHeight * 0.9, -PITCH_MAX, PITCH_MAX);
+  lookAt.yawT = yawLimit(d.yaw + (e.clientX - d.x) / window.innerWidth * (atTop() ? 4.2 : 2.4));
+  lookAt.pitchT = pitchLimit(d.pitch + (e.clientY - d.y) / window.innerHeight * 0.9);
 });
 const endDrag = () => { if (lookAt.drag) { lookAt.drag = null; lookAt.hold = time + 1.6; document.documentElement.classList.remove('is-looking'); } };
 canvas.addEventListener('pointerup', endDrag); canvas.addEventListener('pointercancel', endDrag);
 window.addEventListener('keydown', (e) => {
   if (e.target.closest && e.target.closest('input, textarea, select')) return;
-  if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') { lookAt.yawT = clamp(lookAt.yawT + (e.key === 'ArrowLeft' ? 0.25 : -0.25), -YAW_MAX, YAW_MAX); lookAt.hold = time + 2.5; e.preventDefault(); }
+  if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') { lookAt.yawT = yawLimit(lookAt.yawT + (e.key === 'ArrowLeft' ? 0.25 : -0.25)); lookAt.hold = time + 2.5; e.preventDefault(); }
   if (e.key === 'Escape' && detour.on) endDetour();
 });
 
@@ -724,7 +728,7 @@ window.__detour = { start: startDetour, end: endDetour, next: () => step(1), pan
 try { setPhotos(JSON.parse(document.getElementById('garden-photos').textContent)); } catch (_) {}
 window.addEventListener('garden:photos', (e) => setPhotos(e.detail));
 
-const qYaw = new THREE.Quaternion(), UP = new THREE.Vector3(0, 1, 0);
+const qYaw = new THREE.Quaternion(), UP = new THREE.Vector3(0, 1, 0), fwd = new THREE.Vector3();
 function placeCamera(dt) {
   pose(cur);
   // blend between the path and the gallery viewpoint
@@ -748,10 +752,16 @@ function placeCamera(dt) {
   }
   base.pos.copy(camera.position); base.quat.copy(camera.quaternion);
   // drag-look offsets
+  if (atTop()) lookAt.hold = time + 0.4;                                          // at the top the view stays where it was turned
+  else if (Math.abs(lookAt.yawT) > Math.PI) {                                     // leaving the top: unwind to the nearest turn, so the drift back is the short way
+    const w = Math.round(lookAt.yawT / (2 * Math.PI)) * 2 * Math.PI; lookAt.yawT -= w; lookAt.yaw -= w;
+  }
   if (!lookAt.drag && time > lookAt.hold) { const k = Math.exp(-dt * 1.3); lookAt.yawT *= k; lookAt.pitchT *= k; }
   const k = reduce ? 1 : 1 - Math.exp(-dt * 10);
   lookAt.yaw += (lookAt.yawT - lookAt.yaw) * k; lookAt.pitch += (lookAt.pitchT - lookAt.pitch) * k;
-  camera.quaternion.premultiply(qYaw.setFromAxisAngle(UP, lookAt.yaw)); camera.rotateX(lookAt.pitch);
+  const tilt = Math.asin(clamp(fwd.set(0, 0, -1).applyQuaternion(camera.quaternion).y, -1, 1));
+  const away = sstep(YAW_MAX, 2.6, Math.abs(Math.atan2(Math.sin(lookAt.yaw), Math.cos(lookAt.yaw))));   // turned well away from the crater: level the view
+  camera.quaternion.premultiply(qYaw.setFromAxisAngle(UP, lookAt.yaw)); camera.rotateX(lookAt.pitch - tilt * away);
   if (!reduce) { const s = envNow * envNow * 0.1 * (1 - sstep(0.12, 0.4, P)); camera.position.x += Math.sin(time * 47) * s; camera.position.y += Math.sin(time * 61) * s; }
 }
 
