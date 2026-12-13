@@ -164,11 +164,16 @@ const starGeo = new THREE.BufferGeometry();
 }
 const stars = new THREE.Points(starGeo, new THREE.PointsMaterial({ color: 0xffffff, size: 1.6, sizeAttenuation: false, transparent: true, fog: false, depthWrite: false }));
 stars.renderOrder = -1; scene.add(stars);
+// a soft radial glow, built pixel by pixel: Safari dithers 2D-canvas gradients, and that noise turned into green specks once uploaded to WebGL
 function glowTex(inner, outer) {
-  const cv = document.createElement('canvas'); cv.width = cv.height = 128; const g = cv.getContext('2d');
-  const gr = g.createRadialGradient(64, 64, 0, 64, 64, 64);
-  gr.addColorStop(0, inner); gr.addColorStop(0.25, outer); gr.addColorStop(1, 'rgba(0,0,0,0)');
-  g.fillStyle = gr; g.fillRect(0, 0, 128, 128); return new THREE.CanvasTexture(cv);
+  const rgba = (c) => c.match(/[\d.]+/g).map(Number), a = rgba(inner), b = rgba(outer), S = 128, px = new Uint8Array(S * S * 4);
+  for (let y = 0; y < S; y++) for (let x = 0; x < S; x++) {
+    const r = Math.hypot(x + 0.5 - S / 2, y + 0.5 - S / 2) / (S / 2), i = (y * S + x) * 4;
+    const c = r < 0.25 ? a.map((v, k) => v + (b[k] - v) * r / 0.25) : b.map((v) => v * (1 - Math.min(1, (r - 0.25) / 0.75)));   // centre → mid stop → clear
+    px[i] = c[0]; px[i + 1] = c[1]; px[i + 2] = c[2]; px[i + 3] = Math.round(c[3] * 255);
+  }
+  const t = new THREE.DataTexture(px, S, S);
+  t.magFilter = THREE.LinearFilter; t.minFilter = THREE.LinearMipmapLinearFilter; t.generateMipmaps = true; t.needsUpdate = true; return t;
 }
 const sunDisc = new THREE.Sprite(new THREE.SpriteMaterial({ map: glowTex('rgba(255,250,220,1)', 'rgba(255,150,50,0.55)'), blending: THREE.AdditiveBlending, fog: false, depthWrite: false, transparent: true }));
 sunDisc.scale.setScalar(320); scene.add(sunDisc);
