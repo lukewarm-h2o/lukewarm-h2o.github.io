@@ -245,7 +245,18 @@ const tileMat = (rx, ry) => { const t = tiles.clone(); t.repeat.set(rx, ry); t.n
 {
   // terrace retaining walls either side of the stair, garden boundary walls
   [-1, 1].forEach((s) => box(13, 4.6, 0.6, M.white, s * 8.6, 10, -165.3));
-  [-1, 1].forEach((s) => { box(0.5, 1.4, 44, M.white, s * 15.2, 10.5, -170); box(12.5, 1.1, 0.5, M.white, s * 8.9, 8.5, -190); });
+  // side walls of the lower terrace step down with the ground, from the retaining wall to the front wall, so none of them float
+  const sideWall = (x, z0, z1, h = 1.1, step = 1) => {
+    let run = null;
+    const flush = () => { if (run) box(0.5, run.hi - run.lo, run.z0 - run.z1 + 0.02, M.white, x, (run.lo + run.hi) / 2, (run.z0 + run.z1) / 2); };
+    for (let z = z0; z > z1 + 1e-6; z -= step) {
+      const za = z, zb = Math.max(z - step, z1), g = [za, (za + zb) / 2, zb].map((v) => terrain(x, v));
+      const lo = Math.round((Math.min(...g) - 0.3) * 4) / 4, hi = Math.round((Math.max(...g) + h) * 4) / 4;
+      if (run && run.lo === lo && run.hi === hi) run.z1 = zb; else { flush(); run = { lo, hi, z0: za, z1: zb }; }
+    }
+    flush();
+  };
+  [-1, 1].forEach((s) => { sideWall(s * 15.2, -165.6, -190.25); box(12.5, 1.1, 0.5, M.white, s * 8.9, 8.5, -190); });
 }
 
 // beach: rocks, reeds, boats
