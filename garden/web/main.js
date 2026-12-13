@@ -94,13 +94,59 @@ const box = (w, h, d, m, x, y, z, parent) => add(new THREE.BoxGeometry(w, h, d),
   scene.add(new THREE.Mesh(geo, new THREE.MeshLambertMaterial({ vertexColors: true, flatShading: true })));
 }
 
-// sea + foam
-const sea = add(new THREE.PlaneGeometry(4000, 4000), new THREE.MeshLambertMaterial({ color: 0x35556b }), 0, 0, -400);
-sea.rotation.x = -Math.PI / 2;
-const foams = [0, 1].map((i) => {
-  const f = add(new THREE.PlaneGeometry(400, 2.2), new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.7 }), 0, 0.06 + i * 0.01, -227);
-  f.rotation.x = -Math.PI / 2; return f;
-});
+// sea: low swells rolling in towards the beach, and foam that forms only where the water meets the shore.
+// The shader works out the water depth from the island's own profile, so the foam follows the real coastline
+// and fades out with it instead of running off in a straight line.
+const seaU = { uTime: { value: 0 } };
+const seaMat = new THREE.MeshPhongMaterial({ color: 0x35556b, flatShading: true, shininess: 70, specular: 0x3a4a58 });   // facets catch the sun
+let sea;
+{
+  const kz = KNOTS.filter(([z]) => z <= -150);                       // the shore half of the profile, as GLSL
+  const glslProfile = `float seaProfile(float z){\n` + kz.slice(0, -1).map(([z0, y0], i) => { const [z1, y1] = kz[i + 1];
+    return `  if (z >= ${z1.toFixed(1)}) return mix(${y0.toFixed(2)}, ${y1.toFixed(2)}, (${z0.toFixed(1)} - z) / ${(z0 - z1).toFixed(1)});`; }).join('\n')
+    + `\n  return ${kz[kz.length - 1][1].toFixed(2)};\n}`;
+  const common = `uniform float uTime;
+    ${glslProfile}
+    float seaGround(vec2 p){ return seaProfile(p.y) - pow(max(0.0, abs(p.x) - 70.0), 2.0) * 0.006; }   // terrain() near the shore
+    float fall(float hi, float lo, float x){ return 1.0 - smoothstep(lo, hi, x); }          // 1 below lo, 0 above hi
+    float seaHash(vec2 p){ return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+    float seaNoise(vec2 p){ vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
+      return mix(mix(seaHash(i), seaHash(i + vec2(1, 0)), f.x), mix(seaHash(i + vec2(0, 1)), seaHash(i + vec2(1, 1)), f.x), f.y); }`;
+  seaMat.onBeforeCompile = (sh) => {
+    sh.uniforms.uTime = seaU.uTime;
+    sh.vertexShader = sh.vertexShader
+      .replace('#include <common>', `#include <common>\n${common}\nvarying vec3 vSeaW;`)
+      .replace('#include <begin_vertex>', `#include <begin_vertex>
+        vec3 sw = (modelMatrix * vec4(position, 1.0)).xyz;
+        float inner = fall(340.0, 260.0, abs(sw.x)) * smoothstep(-525.0, -470.0, sw.z) * fall(-172.0, -200.0, sw.z);   // calm at the patch's edges
+        float deep = smoothstep(-0.2, 2.0, -seaGround(sw.xz));
+        float h = 0.3 * sin(dot(sw.xz, vec2(0.05, 0.22)) + uTime * 1.0 + 1.5 * seaNoise(sw.xz * 0.02))   // the long swell, bent a little
+                + 0.14 * sin(dot(sw.xz, vec2(-0.21, 0.17)) + uTime * 0.8) + 0.08 * sin(dot(sw.xz, vec2(0.37, 0.29)) + uTime * 1.7)
+                + 0.1 * (seaNoise(sw.xz * 0.18 + vec2(0.0, uTime * 0.4)) - 0.5);                              // chop
+        h *= inner * (0.35 + 0.65 * deep);
+        transformed.z += h; vSeaW = sw + vec3(0.0, h, 0.0);`);
+    sh.fragmentShader = sh.fragmentShader
+      .replace('#include <common>', `#include <common>\n${common}\nvarying vec3 vSeaW;`)
+      .replace('#include <color_fragment>', `#include <color_fragment>
+        float depth = vSeaW.y - seaGround(vSeaW.xz);
+        diffuseColor.rgb = mix(diffuseColor.rgb, diffuseColor.rgb * vec3(1.25, 1.55, 1.45) + vec3(0.02, 0.06, 0.06), fall(3.5, 0.2, depth) * 0.6);   // shallows
+        float near = fall(4.5, 0.6, depth);
+        float roll = fract(depth * 0.55 + uTime * 0.22 + 0.6 * seaNoise(vSeaW.xz * vec2(0.035, 0.08)));   // wavy bands creeping ashore
+        float crest = smoothstep(0.0, 0.04, roll) * fall(0.2, 0.05, roll);
+        float lace = seaNoise(vSeaW.xz * vec2(0.22, 0.5) + vec2(uTime * 0.07, 0.0)) * 0.65 + seaNoise(vSeaW.xz * vec2(0.9, 1.6) - uTime * 0.2) * 0.35;
+        float breakup = smoothstep(0.42, 0.72, lace + 0.3 * near - 0.1);
+        float swash = 0.35 * sin(uTime * 0.9 + vSeaW.x * 0.04) + 0.25;                               // the wash slides up and back
+        float wash = fall(0.32, 0.0, depth - swash * 0.25) * (0.75 + 0.25 * seaNoise(vSeaW.xz * 0.6 + uTime * 0.3));
+        float foam = clamp(max(crest * breakup * near, wash), 0.0, 1.0);
+        diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.93, 0.95, 0.96), foam * 0.85);`);
+  };
+  // a finely divided patch of water off the beach, where the swells and foam are, ringed by flat sea out to the horizon
+  const piece = (x0, x1, z0, z1, sx = 1, sz = 1) => {
+    const m = add(new THREE.PlaneGeometry(x1 - x0, z0 - z1, sx, sz), seaMat, (x0 + x1) / 2, 0, (z0 + z1) / 2); m.rotation.x = -Math.PI / 2; return m;
+  };
+  sea = piece(-350, 350, -170, -530, 175, 90);
+  piece(-2000, 2000, 1600, -170); piece(-2000, 2000, -530, -2400); piece(-2000, -350, -170, -530); piece(350, 2000, -170, -530);
+}
 
 // sky dome, stars, sun disc, far islands
 const skyU = { top: { value: new THREE.Color() }, hor: { value: new THREE.Color() } };
@@ -843,7 +889,7 @@ function frame() {
     const k = u.age / u.life; sp.scale.setScalar((18 + u.age * 11) * u.s);
     sp.material.opacity = 0.6 * u.s * Math.sin(Math.PI * Math.sqrt(k)); sp.material.color.copy(smokeCol);
   });
-  foams.forEach((f, i) => { const p = (time * 0.35 + i * 0.5) % 1; f.position.z = -229.5 + p * 4.5; f.material.opacity = 0.75 * Math.sin(p * Math.PI); });
+  seaU.uTime.value = time;
   // ruler
   if (alt) { alt.textContent = String(Math.round(924 * (1 - P))).padStart(3, '0') + ' m'; mark.style.top = (cur * 100).toFixed(2) + '%'; }
   renderer.render(scene, camera);
